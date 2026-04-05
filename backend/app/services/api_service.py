@@ -32,6 +32,7 @@ def fetch_live_matches():
                         "team1": match_info.get("team1", {}).get("teamName"),
                         "team2": match_info.get("team2", {}).get("teamName"),
                         "status": match_info.get("status"),
+                        "state": match_info.get("state"),
                         "venue": match_info.get("venueInfo", {}).get("ground"),
                         "start_time": match_info.get("startDate")
                     })
@@ -194,5 +195,114 @@ def fetch_home_feed():
             "recent_summary": recent_summary,
             "upcoming": upcoming_match
         }
+    except Exception as e:
+        return {"error": str(e)}
+
+def fetch_intelligent_matches():
+    try:
+        live_res = requests.get(f"{BASE_URL}/matches/v1/live", headers=HEADERS).json()
+        recent_res = requests.get(f"{BASE_URL}/matches/v1/recent", headers=HEADERS).json()
+        upcoming_res = requests.get(f"{BASE_URL}/matches/v1/upcoming", headers=HEADERS).json()
+
+        def extract_matches(data_json):
+            matches = []
+            for match_type in data_json.get("typeMatches", []):
+                for series in match_type.get("seriesMatches", []):
+                    series_name = series.get("seriesAdWrapper", {}).get("seriesName", "")
+                    series_wrapper = series.get("seriesAdWrapper")
+                    if not series_wrapper:
+                        continue
+                    for match in series_wrapper.get("matches", []):
+                        info = match.get("matchInfo", {})
+                        if info:
+                            matches.append({
+                                "match_id": info.get("matchId"),
+                                "team1": info.get("team1", {}).get("teamName"),
+                                "team2": info.get("team2", {}).get("teamName"),
+                                "status": info.get("status"),
+                                "state": info.get("state"),
+                                "venue": info.get("venueInfo", {}).get("ground"),
+                                "start_time": info.get("startDate"),
+                                "series": info.get("seriesName", series_name)
+                            })
+            return matches
+
+        live_matches = extract_matches(live_res)
+        recent_matches = extract_matches(recent_res)
+        upcoming_matches = extract_matches(upcoming_res)
+
+        MAJOR_TEAMS = {"India", "Australia", "England", "Pakistan", "South Africa", 
+                       "New Zealand", "Sri Lanka", "West Indies", "Bangladesh", "Afghanistan"}
+
+        def is_intl(m):
+            t1 = m.get("team1") or ""
+            t2 = m.get("team2") or ""
+            if t1 in MAJOR_TEAMS or t2 in MAJOR_TEAMS:
+                return True
+            s = str(m.get("series", "")).upper()
+            return "T20I" in s or "ODI" in s or "TEST" in s
+
+        def is_ipl(m):
+            s = str(m.get("series", "")).upper()
+            return "IPL" in s or "INDIAN PREMIER LEAGUE" in s
+            
+        def clean_match(m):
+            return {
+                "match_id": m.get("match_id"),
+                "team1": m.get("team1"),
+                "team2": m.get("team2"),
+                "status": m.get("status"),
+                "venue": m.get("venue"),
+                "start_time": m.get("start_time")
+            }
+
+        result = {
+            "live": [],
+            "ipl": [],
+            "international": [],
+            "recent": [],
+            "upcoming": []
+        }
+        
+        seen_ids = set()
+
+        def populate(matches_list, m_type):
+            for m in matches_list:
+                m_id = m.get("match_id")
+                if not m_id or m_id in seen_ids:
+                    continue
+                
+                ipl = is_ipl(m)
+                intl = is_intl(m)
+                state = str(m.get("state", ""))
+                status = str(m.get("status", "")).lower()
+                
+                is_live_status = (state == "In Progress" or "live" in status)
+                
+                # Exclude low priority matches unless they are actively live
+                if not (ipl or intl or is_live_status):
+                    continue
+                
+                seen_ids.add(m_id)
+                cleaned = clean_match(m)
+                
+                if ipl and len(result["ipl"]) < 5:
+                    result["ipl"].append(cleaned)
+                if intl and len(result["international"]) < 5:
+                    result["international"].append(cleaned)
+                    
+                if m_type == "live" and is_live_status and len(result["live"]) < 5:
+                    result["live"].append(cleaned)
+                elif m_type == "recent" and len(result["recent"]) < 5:
+                    result["recent"].append(cleaned)
+                elif m_type == "upcoming" and len(result["upcoming"]) < 5:
+                    result["upcoming"].append(cleaned)
+
+        populate(live_matches, "live")
+        populate(recent_matches, "recent")
+        populate(upcoming_matches, "upcoming")
+                
+        return result
+
     except Exception as e:
         return {"error": str(e)}
